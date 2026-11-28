@@ -1,0 +1,90 @@
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: housingpilot-web
+  annotations:
+    run.googleapis.com/ingress: all
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/minScale: '0'
+        autoscaling.knative.dev/maxScale: '10'
+        run.googleapis.com/cpu-throttling: 'true'
+    spec:
+      containerConcurrency: 80
+      timeoutSeconds: 60
+      containers:
+        - image: asia-south1-docker.pkg.dev/PROJECT_ID/housingpilot/housingpilot:latest
+          ports:
+            - containerPort: 3000
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: 3000
+            initialDelaySeconds: 10
+            periodSeconds: 30
+          startupProbe:
+            httpGet:
+              path: /api/health
+              port: 3000
+            failureThreshold: 10
+            periodSeconds: 5
+          env:
+            - name: NODE_ENV
+              value: production
+            - name: META_GRAPH_API_VERSION
+              value: v21.0
+            - name: MSG91_BASE_URL
+              value: https://control.msg91.com/api/v5
+            - name: RAZORPAY_MODE
+              value: test
+            - name: GEMINI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: GEMINI_API_KEY
+                  key: latest
+            - name: BOOTSTRAP_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: BOOTSTRAP_SECRET
+                  key: latest
+            - name: MSG91_AUTH_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: MSG91_AUTH_KEY
+                  key: latest
+            - name: WHATSAPP_ACCESS_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: WHATSAPP_ACCESS_TOKEN
+                  key: latest
+            - name: WHATSAPP_APP_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: WHATSAPP_APP_SECRET
+                  key: latest
+            - name: WHATSAPP_VERIFY_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: WHATSAPP_VERIFY_TOKEN
+                  key: latest
+            - name: RAZORPAY_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: RAZORPAY_KEY_ID
+                  key: latest
+            - name: RAZORPAY_KEY_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: RAZORPAY_KEY_SECRET
+                  key: latest
+            - name: RAZORPAY_WEBHOOK_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: RAZORPAY_WEBHOOK_SECRET
+                  key: latest
+          resources:
+            limits:
+              cpu: '1'
+              memory: 512Mi

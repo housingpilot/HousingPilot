@@ -1,0 +1,478 @@
+{
+  "entities": {
+    "BootstrapConfig": {
+      "title": "BootstrapConfig",
+      "description": "One-time Platform Super Admin bootstrap lock record.",
+      "type": "object",
+      "properties": {
+        "completed": { "type": "boolean" },
+        "bootstrappedByUid": { "type": "string", "maxLength": 128 },
+        "bootstrappedByEmail": { "type": "string", "format": "email", "maxLength": 160 },
+        "completedAt": { "type": "string", "format": "date-time", "maxLength": 40 }
+      },
+      "required": ["completed", "bootstrappedByUid", "bootstrappedByEmail", "completedAt"]
+    },
+    "PlatformAdmin": {
+      "title": "PlatformAdmin",
+      "description": "Platform Super Admin registry document keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "name": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["PLATFORM_SUPER_ADMIN"] },
+        "status": { "type": "string", "enum": ["Active", "Suspended"] },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 40 }
+      },
+      "required": ["uid", "email", "name", "role", "status", "createdAt", "updatedAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User account directory profile keyed by Firebase Auth UID, including isolated society memberships.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9._-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "name": { "type": "string", "maxLength": 120 },
+        "username": { "type": "string", "maxLength": 64 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "societyIds": { "type": "array", "description": "Bounded list (max 100) of society IDs this user belongs to." },
+        "status": { "type": "string", "enum": ["Active", "Suspended"] },
+        "lastLoginAt": { "type": "string", "format": "date-time", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 40 }
+      },
+      "required": ["uid", "email", "name", "status", "createdAt", "updatedAt"]
+    },
+    "Society": {
+      "title": "Society",
+      "description": "Multi-tenant residential society root entity. All operational subcollections are strictly isolated under /societies/{societyId}.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9._-]+$" },
+        "name": { "type": "string", "maxLength": 160 },
+        "registrationNumber": { "type": "string", "maxLength": 80 },
+        "address": { "type": "string", "maxLength": 300 },
+        "city": { "type": "string", "maxLength": 80 },
+        "state": { "type": "string", "maxLength": 80 },
+        "country": { "type": "string", "maxLength": 80 },
+        "postalCode": { "type": "string", "maxLength": 20 },
+        "numberOfBlocks": { "type": "number" },
+        "totalFlats": { "type": "number" },
+        "contactPerson": { "type": "string", "maxLength": 120 },
+        "contactEmail": { "type": "string", "format": "email", "maxLength": 160 },
+        "contactPhone": { "type": "string", "maxLength": 32 },
+        "emergencyHelpline": { "type": "string", "maxLength": 32 },
+        "billingCycleDay": { "type": "number" },
+        "defaultLateFeePercent": { "type": "number" },
+        "planTier": { "type": "string", "enum": ["Basic", "Professional", "Enterprise", "Enterprise Plus", "Growth", "Standard", "Smart Gate", "Complete ERP"] },
+        "billingCycle": { "type": "string", "enum": ["Monthly", "Yearly"] },
+        "sizeTierLabel": { "type": "string", "maxLength": 80 },
+        "ratePerFlatMonthlyInr": { "type": "number" },
+        "myGateBenchmarkPerFlatInr": { "type": "number" },
+        "monthlySubscriptionInr": { "type": "number" },
+        "yearlySubscriptionInr": { "type": "number" },
+        "subscriptionStatus": { "type": "string", "enum": ["Active", "Trial", "Past Due", "Suspended"] },
+        "nextRenewalDate": { "type": "string", "maxLength": 40 },
+        "primaryAdminEmail": { "type": "string", "format": "email", "maxLength": 160 },
+        "primaryAdminName": { "type": "string", "maxLength": 120 },
+        "primaryAdminPhone": { "type": "string", "maxLength": 32 },
+        "primaryAdminUsername": { "type": "string", "maxLength": 64 },
+        "lastJoinedInviteId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["Active", "Onboarding", "Suspended"] },
+        "memberUids": { "type": "array", "description": "Bounded index of active member Auth UIDs for rule-enforced society list queries." },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 40 }
+      },
+      "required": ["id", "name", "city", "state", "country", "status", "memberUids", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Block": {
+      "title": "Block",
+      "description": "Residential tower or building block strictly scoped under /societies/{societyId}/blocks/{blockId}.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9._-]+$" },
+        "societyId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9._-]+$" },
+        "name": { "type": "string", "maxLength": 120 },
+        "code": { "type": "string", "maxLength": 16 },
+        "floors": { "type": "number" },
+        "flatsPerFloor": { "type": "number" },
+        "liftCount": { "type": "number" },
+        "supervisorName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 40 }
+      },
+      "required": ["id", "societyId", "name", "code", "floors", "flatsPerFloor", "createdAt", "updatedAt"]
+    },
+    "Flat": {
+      "title": "Flat",
+      "description": "Individual residential flat/unit strictly scoped under /societies/{societyId}/flats/{flatId}.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9._-]+$" },
+        "societyId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9._-]+$" },
+        "blockId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9._-]+$" },
+        "blockCode": { "type": "string", "maxLength": 16 },
+        "floor": { "type": "number" },
+        "flatNumber": { "type": "string", "maxLength": 24 },
+        "configuration": { "type": "string", "enum": ["1 BHK", "2 BHK", "3 BHK", "4 BHK", "5 BHK", "Studio", "Penthouse", "Villa", "Shop"] },
+        "areaSqFt": { "type": "number" },
+        "ownerName": { "type": "string", "maxLength": 120 },
+        "ownerPhone": { "type": "string", "maxLength": 32 },
+        "ownerEmail": { "type": "string", "maxLength": 160 },
+        "occupancyStatus": { "type": "string", "enum": ["Owner Occupied", "Tenant Occupied", "Vacant"] },
+        "currentTenantName": { "type": "string", "maxLength": 120 },
+        "parkingSlot": { "type": "string", "maxLength": 40 },
+        "intercomExt": { "type": "string", "maxLength": 24 },
+        "occupancyHistory": { "type": "array", "description": "Bounded historical occupancy entries (max 100)." },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 40 }
+      },
+      "required": ["id", "societyId", "blockId", "blockCode", "floor", "flatNumber", "configuration", "areaSqFt", "occupancyStatus", "createdAt", "updatedAt"]
+    },
+    "Resident": {
+      "title": "Resident",
+      "description": "Society resident directory record strictly scoped under /societies/{societyId}/residents/{residentId}. Restricted from Vendors and Security Guards.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9._-]+$" },
+        "societyId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9._-]+$" },
+        "flatId": { "type": "string", "maxLength": 128 },
+        "flatNumber": { "type": "string", "maxLength": 24 },
+        "blockCode": { "type": "string", "maxLength": 16 },
+        "name": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["Owner", "Tenant"] },
+        "phone": { "type": "string", "maxLength": 32 },
+        "email": { "type": "string", "maxLength": 160 },
+        "familyMembers": { "type": "number" },
+        "familyNames": { "type": "array", "description": "Bounded list of family member names (max 30)." },
+        "emergencyContactName": { "type": "string", "maxLength": 120 },
+        "emergencyContactPhone": { "type": "string", "maxLength": 32 },
+        "vehicles": { "type": "array", "description": "Bounded list of resident vehicles (max 20)." },
+        "occupancyStartDate": { "type": "string", "maxLength": 40 },
+        "moveOutDate": { "type": "string", "maxLength": 40 },
+        "isActive": { "type": "boolean" },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 40 }
+      },
+      "required": ["id", "societyId", "flatId", "flatNumber", "blockCode", "name", "status", "isActive", "createdAt", "updatedAt"]
+    },
+    "ResidentPii": {
+      "title": "ResidentPii",
+      "description": "Split-collection restricted PII & identity verification record for a resident, strictly isolated from Guards, Vendors, and other Residents.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9._-]+$" },
+        "societyId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9._-]+$" },
+        "residentId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9._-]+$" },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "idProofType": { "type": "string", "maxLength": 60 },
+        "idProofNumberMasked": { "type": "string", "maxLength": 40 },
+        "aadhaarLast4": { "type": "string", "maxLength": 8 },
+        "panMasked": { "type": "string", "maxLength": 20 },
+        "policeVerificationRef": { "type": "string", "maxLength": 80 },
+        "leaseAgreementPath": { "type": "string", "maxLength": 256 },
+        "emergencyNotes": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 40 }
+      },
+      "required": ["id", "societyId", "residentId", "createdAt", "updatedAt"]
+    },
+    "PendingInvite": {
+      "title": "PendingInvite",
+      "description": "Email-addressed invitation enabling invited Society Admins and society members to securely claim access to ONLY their assigned society.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "societyId": { "type": "string", "maxLength": 128 },
+        "societyName": { "type": "string", "maxLength": 160 },
+        "name": { "type": "string", "maxLength": 120 },
+        "username": { "type": "string", "maxLength": 64 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "role": { "type": "string" },
+        "flatNumber": { "type": "string", "maxLength": 40 },
+        "designation": { "type": "string", "maxLength": 120 },
+        "inviteUrl": { "type": "string", "maxLength": 500 },
+        "invitedByUid": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["Pending", "Accepted", "Revoked"] },
+        "acceptedByUid": { "type": "string", "maxLength": 128 },
+        "expiresAt": { "type": "string", "format": "date-time", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 40 }
+      },
+      "required": ["id", "societyId", "societyName", "email", "role", "invitedByUid", "status", "createdAt", "updatedAt"]
+    },
+    "SocietyMember": {
+      "title": "SocietyMember",
+      "description": "Per-society membership and RBAC role assignment keyed by Firebase Auth UID under /societies/{societyId}/members/{uid}.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9._-]+$" },
+        "societyId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9._-]+$" },
+        "name": { "type": "string", "maxLength": 120 },
+        "username": { "type": "string", "maxLength": 64 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "role": {
+          "type": "string",
+          "enum": [
+            "Platform Super Admin",
+            "Society Admin",
+            "Committee Member",
+            "Facility Manager",
+            "Security Supervisor",
+            "Security Guard",
+            "Accountant",
+            "Resident / Flat Owner",
+            "Tenant",
+            "Vendor"
+          ]
+        },
+        "membershipStatus": { "type": "string", "enum": ["Active", "Invited", "Suspended"] },
+        "flatNumber": { "type": "string", "maxLength": 24 },
+        "vendorId": { "type": "string", "maxLength": 128 },
+        "designation": { "type": "string", "maxLength": 120 },
+        "inviteId": { "type": "string", "maxLength": 128 },
+        "lastActive": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 40 }
+      },
+      "required": ["uid", "societyId", "name", "email", "role", "membershipStatus", "createdAt", "updatedAt"]
+    },
+    "SocietyInvitation": {
+      "title": "SocietyInvitation",
+      "description": "Invitation-based registration token for onboarding society users under /societies/{societyId}/invitations/{inviteId}.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "societyId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "username": { "type": "string", "maxLength": 64 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "role": { "type": "string" },
+        "flatNumber": { "type": "string", "maxLength": 40 },
+        "designation": { "type": "string", "maxLength": 120 },
+        "inviteUrl": { "type": "string", "maxLength": 500 },
+        "invitedByUid": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["Pending", "Accepted", "Revoked", "Expired"] },
+        "expiresAt": { "type": "string", "format": "date-time", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 40 }
+      },
+      "required": ["id", "societyId", "email", "role", "invitedByUid", "status", "createdAt"]
+    },
+    "TenantRecord": {
+      "title": "TenantRecord",
+      "description": "Society-scoped operational record (complaint, vendor, workOrder, asset, amc, pm, guard, incident, handover, patrol, visitor, invoice, transaction, budget, booking, announcement, meeting, activity, document, dailyHelp, parcelsAndPasses, vehicles, communityPosts, sosAlerts).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9._-]+$" },
+        "societyId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9._-]+$" },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 40 }
+      },
+      "required": ["id", "societyId", "createdAt", "updatedAt"]
+    },
+    "SubscriptionPlan": {
+      "title": "SubscriptionPlan",
+      "description": "Editable HousingPilot SaaS subscription tier configuration.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "code": { "type": "string", "enum": ["basic", "professional", "enterprise", "enterprise_plus"] },
+        "name": { "type": "string", "maxLength": 80 },
+        "baseMonthlyInr": { "type": "number" },
+        "perOccupiedFlatInr": { "type": "number" },
+        "isCustomPricing": { "type": "boolean" },
+        "aiMonthlyLimit": { "type": "number" },
+        "smsMonthlyLimit": { "type": "number" },
+        "whatsappMonthlyLimit": { "type": "number" },
+        "trialDays": { "type": "number" },
+        "gracePeriodDays": { "type": "number" },
+        "gstPercent": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 40 }
+      },
+      "required": ["id", "code", "name", "baseMonthlyInr", "perOccupiedFlatInr", "isCustomPricing", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable audit log entry for security, authentication, billing, and storage events.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "societyId": { "type": "string", "maxLength": 128 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 160 },
+        "action": { "type": "string", "maxLength": 80 },
+        "module": { "type": "string", "maxLength": 80 },
+        "summary": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 40 }
+      },
+      "required": ["id", "actorUid", "action", "module", "summary", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/platformConfig/{configId}": {
+      "schema": { "$ref": "#/entities/BootstrapConfig" },
+      "description": "Global platform configuration including one-time bootstrap lock."
+    },
+    "/platform_admins/{uid}": {
+      "schema": { "$ref": "#/entities/PlatformAdmin" },
+      "description": "Registry of Platform Super Admins keyed by Firebase Auth UID."
+    },
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authenticated user account profiles and membership index (strictly self or Super Admin readable)."
+    },
+    "/subscriptionPlans/{planId}": {
+      "schema": { "$ref": "#/entities/SubscriptionPlan" },
+      "description": "Super-Admin editable SaaS subscription plans."
+    },
+    "/platformAuditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Platform-level immutable audit log."
+    },
+    "/pendingInvites/{inviteId}": {
+      "schema": { "$ref": "#/entities/PendingInvite" },
+      "description": "Email-scoped society invitations enabling zero-leakage self-managed handover to Society Admins and members."
+    },
+    "/societies/{societyId}": {
+      "schema": { "$ref": "#/entities/Society" },
+      "description": "Root residential society tenant documents."
+    },
+    "/societies/{societyId}/members/{uid}": {
+      "schema": { "$ref": "#/entities/SocietyMember" },
+      "description": "Society membership and RBAC role mapping keyed by Auth UID."
+    },
+    "/societies/{societyId}/invitations/{inviteId}": {
+      "schema": { "$ref": "#/entities/SocietyInvitation" },
+      "description": "Invitation tokens for controlled user onboarding."
+    },
+    "/societies/{societyId}/blocks/{blockId}": {
+      "schema": { "$ref": "#/entities/Block" },
+      "description": "Society building blocks strictly isolated to {societyId}."
+    },
+    "/societies/{societyId}/flats/{flatId}": {
+      "schema": { "$ref": "#/entities/Flat" },
+      "description": "Society residential flats and occupancy history strictly isolated to {societyId}."
+    },
+    "/societies/{societyId}/residents/{residentId}": {
+      "schema": { "$ref": "#/entities/Resident" },
+      "description": "Society resident directory records strictly isolated to {societyId} and blocked from Vendors and Security Guards."
+    },
+    "/societies/{societyId}/residentPii/{residentId}": {
+      "schema": { "$ref": "#/entities/ResidentPii" },
+      "description": "Split-collection restricted resident PII & identity records strictly isolated to society leadership/finance or owning resident."
+    },
+    "/societies/{societyId}/complaints/{complaintId}": {
+      "schema": { "$ref": "#/entities/TenantRecord" },
+      "description": "Society complaint helpdesk tickets."
+    },
+    "/societies/{societyId}/vendors/{vendorId}": {
+      "schema": { "$ref": "#/entities/TenantRecord" },
+      "description": "Empaneled society vendors."
+    },
+    "/societies/{societyId}/workOrders/{workOrderId}": {
+      "schema": { "$ref": "#/entities/TenantRecord" },
+      "description": "Vendor work orders."
+    },
+    "/societies/{societyId}/assets/{assetId}": {
+      "schema": { "$ref": "#/entities/TenantRecord" },
+      "description": "Society infrastructure assets."
+    },
+    "/societies/{societyId}/amcs/{amcId}": {
+      "schema": { "$ref": "#/entities/TenantRecord" },
+      "description": "Annual Maintenance Contracts."
+    },
+    "/societies/{societyId}/preventiveMaintenances/{pmId}": {
+      "schema": { "$ref": "#/entities/TenantRecord" },
+      "description": "Preventive maintenance schedules & checklists."
+    },
+    "/societies/{societyId}/guards/{guardId}": {
+      "schema": { "$ref": "#/entities/TenantRecord" },
+      "description": "Security guard roster & attendance."
+    },
+    "/societies/{societyId}/incidents/{incidentId}": {
+      "schema": { "$ref": "#/entities/TenantRecord" },
+      "description": "Security incident register."
+    },
+    "/societies/{societyId}/handovers/{handoverId}": {
+      "schema": { "$ref": "#/entities/TenantRecord" },
+      "description": "Security shift handover logs."
+    },
+    "/societies/{societyId}/patrolCheckpoints/{checkpointId}": {
+      "schema": { "$ref": "#/entities/TenantRecord" },
+      "description": "Security patrol checkpoints."
+    },
+    "/societies/{societyId}/visitors/{visitorId}": {
+      "schema": { "$ref": "#/entities/TenantRecord" },
+      "description": "Visitor entry/exit passes and approvals."
+    },
+    "/societies/{societyId}/invoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/TenantRecord" },
+      "description": "Society maintenance billing invoices."
+    },
+    "/societies/{societyId}/transactions/{txnId}": {
+      "schema": { "$ref": "#/entities/TenantRecord" },
+      "description": "Society income/expense financial ledger."
+    },
+    "/societies/{societyId}/budgets/{budgetId}": {
+      "schema": { "$ref": "#/entities/TenantRecord" },
+      "description": "Society annual budget lines."
+    },
+    "/societies/{societyId}/bookings/{bookingId}": {
+      "schema": { "$ref": "#/entities/TenantRecord" },
+      "description": "Facility bookings."
+    },
+    "/societies/{societyId}/announcements/{annId}": {
+      "schema": { "$ref": "#/entities/TenantRecord" },
+      "description": "Society notices and announcements."
+    },
+    "/societies/{societyId}/meetings/{meetingId}": {
+      "schema": { "$ref": "#/entities/TenantRecord" },
+      "description": "Meetings, agendas, resolutions, and minutes."
+    },
+    "/societies/{societyId}/activities/{activityId}": {
+      "schema": { "$ref": "#/entities/TenantRecord" },
+      "description": "Society operational activity log."
+    },
+    "/societies/{societyId}/documents/{docId}": {
+      "schema": { "$ref": "#/entities/TenantRecord" },
+      "description": "Metadata for private Firebase Cloud Storage documents."
+    },
+    "/societies/{societyId}/paymentAccounts/{accountId}": {
+      "schema": { "$ref": "#/entities/TenantRecord" },
+      "description": "Per-society Razorpay merchant/connected account metadata (non-secret)."
+    },
+    "/societies/{societyId}/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable society-scoped audit trail."
+    },
+    "/societies/{societyId}/dailyHelp/{staffId}": {
+      "schema": { "$ref": "#/entities/TenantRecord" },
+      "description": "Verified domestic help & daily staff directory, attendance, and gate passcodes."
+    },
+    "/societies/{societyId}/parcelsAndPasses/{passId}": {
+      "schema": { "$ref": "#/entities/TenantRecord" },
+      "description": "Leave-at-gate deliveries, parcel desk OTP pickups, material gate passes, and child exit approvals."
+    },
+    "/societies/{societyId}/vehicles/{vehicleId}": {
+      "schema": { "$ref": "#/entities/TenantRecord" },
+      "description": "Society vehicle directory, FASTag/RFID sticker status, EV slots, and wrong-parking alert counter."
+    },
+    "/societies/{societyId}/communityPosts/{postId}": {
+      "schema": { "$ref": "#/entities/TenantRecord" },
+      "description": "Community Engage polls, discussion forum threads, and buy/sell/rent classifieds."
+    },
+    "/societies/{societyId}/sosAlerts/{alertId}": {
+      "schema": { "$ref": "#/entities/TenantRecord" },
+      "description": "Emergency SOS panic alerts (Medical, Fire, Lift Stuck, Security Threat) with guard acknowledgement."
+    }
+  }
+}

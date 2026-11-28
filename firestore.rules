@@ -1,0 +1,1200 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // GLOBAL DEFAULT DENY (Pillar 1)
+    // =========================================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // AUTHENTICATION & IDENTITY HELPERS (Pillar 2 & 3)
+    // =========================================================================
+    function isAuthenticated() {
+      return request.auth != null && request.auth.uid is string && request.auth.uid.size() > 0;
+    }
+
+    function isPasswordOwnerSuperAdmin() {
+      return isAuthenticated()
+        && request.auth.token.firebase.sign_in_provider == 'password'
+        && request.auth.token.email in ['housingpilot@gmail.com', 'tridipraj@gmail.com'];
+    }
+
+    function isVerifiedAuth() {
+      return isAuthenticated() && (
+        request.auth.token.email_verified == true
+        || isPasswordOwnerSuperAdmin()
+      );
+    }
+
+    function isOwnerEmail() {
+      return isVerifiedAuth() && request.auth.token.email in ['housingpilot@gmail.com', 'tridipraj@gmail.com'];
+    }
+
+    function isPlatformSuperAdmin() {
+      return isVerifiedAuth() && (
+        (
+          exists(/databases/$(database)/documents/platform_admins/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/platform_admins/$(request.auth.uid)).data.status == 'Active'
+        ) ||
+        isOwnerEmail()
+      );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9._-]+$');
+    }
+
+    function isShortString(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidIsoString(val) {
+      return val is string && val.size() >= 10 && val.size() <= 40;
+    }
+
+    function societyExists(societyId) {
+      return exists(/databases/$(database)/documents/societies/$(societyId));
+    }
+
+    // =========================================================================
+    // MULTI-TENANT MEMBERSHIP & ROLE HELPERS (Master Gate)
+    // =========================================================================
+    function getMemberDoc(societyId) {
+      return get(/databases/$(database)/documents/societies/$(societyId)/members/$(request.auth.uid));
+    }
+
+    function isActiveMember(societyId) {
+      return isAuthenticated()
+        && exists(/databases/$(database)/documents/societies/$(societyId)/members/$(request.auth.uid))
+        && getMemberDoc(societyId).data.membershipStatus == 'Active';
+    }
+
+    function hasSocietyRole(societyId, allowedRoles) {
+      return isPlatformSuperAdmin() || (
+        isVerifiedAuth()
+        && isActiveMember(societyId)
+        && getMemberDoc(societyId).data.role in allowedRoles
+      );
+    }
+
+    function isSocietyAdmin(societyId) {
+      return hasSocietyRole(societyId, ['Society Admin']);
+    }
+
+    function isSocietyLeadership(societyId) {
+      return hasSocietyRole(societyId, ['Society Admin', 'Committee Member']);
+    }
+
+    function isSocietyOps(societyId) {
+      return hasSocietyRole(societyId, ['Society Admin', 'Committee Member', 'Facility Manager']);
+    }
+
+    function isSocietyFinance(societyId) {
+      return hasSocietyRole(societyId, ['Society Admin', 'Committee Member', 'Accountant']);
+    }
+
+    function isSocietySecurity(societyId) {
+      return hasSocietyRole(societyId, ['Society Admin', 'Committee Member', 'Facility Manager', 'Security Supervisor', 'Security Guard']);
+    }
+
+    // =========================================================================
+    // ENTITY VALIDATORS (Pillar 2 — Anti-Update-Gap & Shadow Field Defense)
+    // =========================================================================
+    function isValidBootstrapConfig(data) {
+      return data.keys().hasOnly(['completed', 'bootstrappedByUid', 'bootstrappedByEmail', 'completedAt'])
+        && data.keys().hasAll(['completed', 'bootstrappedByUid', 'bootstrappedByEmail', 'completedAt'])
+        && data.completed == true
+        && data.bootstrappedByUid == request.auth.uid
+        && isShortString(data.bootstrappedByEmail, 160)
+        && isValidIsoString(data.completedAt);
+    }
+
+    function isValidPlatformAdmin(data, uid) {
+      return data.keys().hasOnly(['uid', 'email', 'name', 'role', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasAll(['uid', 'email', 'name', 'role', 'status', 'createdAt', 'updatedAt'])
+        && data.uid == uid
+        && isShortString(data.email, 160)
+        && isShortString(data.name, 120)
+        && data.role == 'PLATFORM_SUPER_ADMIN'
+        && data.status in ['Active', 'Suspended']
+        && isValidIsoString(data.createdAt)
+        && isValidIsoString(data.updatedAt);
+    }
+
+    function isValidUserProfile(data, uid) {
+      return data.keys().hasOnly(['uid', 'email', 'name', 'username', 'phone', 'societyIds', 'status', 'lastLoginAt', 'createdAt', 'updatedAt'])
+        && data.keys().hasAll(['uid', 'email', 'name', 'status', 'createdAt', 'updatedAt'])
+        && data.uid == uid
+        && isShortString(data.email, 160)
+        && isShortString(data.name, 120)
+        && isOptionalString(data, 'username', 64)
+        && isOptionalString(data, 'phone', 32)
+        && isOptionalString(data, 'lastLoginAt', 40)
+        && (!('societyIds' in data) || (data.societyIds is list && data.societyIds.size() <= 100))
+        && data.status in ['Active', 'Suspended']
+        && isValidIsoString(data.createdAt)
+        && isValidIsoString(data.updatedAt);
+    }
+
+    function isValidSubscriptionPlan(data, planId) {
+      return data.keys().hasOnly([
+          'id', 'code', 'name', 'baseMonthlyInr', 'perOccupiedFlatInr',
+          'isCustomPricing', 'aiMonthlyLimit', 'smsMonthlyLimit', 'whatsappMonthlyLimit',
+          'trialDays', 'gracePeriodDays', 'gstPercent', 'updatedAt'
+        ])
+        && data.keys().hasAll(['id', 'code', 'name', 'baseMonthlyInr', 'perOccupiedFlatInr', 'isCustomPricing', 'updatedAt'])
+        && data.id == planId
+        && data.code in ['basic', 'professional', 'enterprise', 'enterprise_plus']
+        && isShortString(data.name, 80)
+        && data.baseMonthlyInr is number && data.baseMonthlyInr >= 0 && data.baseMonthlyInr <= 1000000
+        && data.perOccupiedFlatInr is number && data.perOccupiedFlatInr >= 0 && data.perOccupiedFlatInr <= 10000
+        && data.isCustomPricing is bool
+        && isValidIsoString(data.updatedAt);
+    }
+
+    function isValidSociety(data, societyId) {
+      return data.keys().hasOnly([
+          'id', 'name', 'registrationNumber', 'address', 'city', 'state', 'country',
+          'postalCode', 'numberOfBlocks', 'totalFlats', 'contactPerson', 'contactEmail',
+          'contactPhone', 'emergencyHelpline', 'billingCycleDay', 'defaultLateFeePercent',
+          'planTier', 'billingCycle', 'sizeTierLabel', 'ratePerFlatMonthlyInr',
+          'myGateBenchmarkPerFlatInr', 'monthlySubscriptionInr', 'yearlySubscriptionInr',
+          'subscriptionStatus', 'nextRenewalDate', 'primaryAdminEmail', 'primaryAdminName',
+          'primaryAdminPhone', 'primaryAdminUsername', 'lastJoinedInviteId',
+          'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasAll(['id', 'name', 'city', 'state', 'country', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.id == societyId
+        && isShortString(data.name, 160)
+        && isOptionalString(data, 'registrationNumber', 80)
+        && isOptionalString(data, 'address', 300)
+        && isShortString(data.city, 80)
+        && isShortString(data.state, 80)
+        && isShortString(data.country, 80)
+        && isOptionalString(data, 'postalCode', 20)
+        && isOptionalString(data, 'contactPerson', 120)
+        && isOptionalString(data, 'contactEmail', 160)
+        && isOptionalString(data, 'contactPhone', 32)
+        && isOptionalString(data, 'emergencyHelpline', 32)
+        && data.status in ['Active', 'Onboarding', 'Suspended']
+        && (!('billingCycle' in data) || data.billingCycle in ['Monthly', 'Yearly'])
+        && (!('subscriptionStatus' in data) || data.subscriptionStatus in ['Active', 'Trial', 'Past Due', 'Suspended'])
+        && isOptionalString(data, 'sizeTierLabel', 80)
+        && isOptionalString(data, 'nextRenewalDate', 40)
+        && isOptionalString(data, 'primaryAdminEmail', 160)
+        && isOptionalString(data, 'primaryAdminName', 120)
+        && isOptionalString(data, 'primaryAdminPhone', 32)
+        && isOptionalString(data, 'primaryAdminUsername', 64)
+        && isOptionalString(data, 'lastJoinedInviteId', 128)
+        && data.memberUids is list && data.memberUids.size() <= 5000
+        && isShortString(data.createdBy, 128)
+        && isValidIsoString(data.createdAt)
+        && isValidIsoString(data.updatedAt);
+    }
+
+    function isValidSocietyMember(data, societyId, uid) {
+      return data.keys().hasOnly([
+          'id', 'uid', 'societyId', 'name', 'username', 'email', 'phone', 'role',
+          'membershipStatus', 'flatNumber', 'vendorId', 'designation',
+          'inviteId', 'lastActive', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasAll(['uid', 'societyId', 'name', 'email', 'role', 'membershipStatus', 'createdAt', 'updatedAt'])
+        && data.uid == uid
+        && data.societyId == societyId
+        && isShortString(data.name, 120)
+        && isOptionalString(data, 'username', 64)
+        && isShortString(data.email, 160)
+        && isOptionalString(data, 'phone', 32)
+        && isOptionalString(data, 'flatNumber', 24)
+        && isOptionalString(data, 'vendorId', 128)
+        && isOptionalString(data, 'designation', 120)
+        && isOptionalString(data, 'inviteId', 128)
+        && isOptionalString(data, 'lastActive', 40)
+        && data.role in [
+          'Platform Super Admin',
+          'Society Admin',
+          'Committee Member',
+          'Facility Manager',
+          'Security Supervisor',
+          'Security Guard',
+          'Accountant',
+          'Resident / Flat Owner',
+          'Tenant',
+          'Vendor'
+        ]
+        && data.membershipStatus in ['Active', 'Invited', 'Suspended']
+        && isValidIsoString(data.createdAt)
+        && isValidIsoString(data.updatedAt);
+    }
+
+    function isValidBlock(data, societyId, blockId) {
+      return isValidTenantRecordBase(data, societyId, blockId)
+        && data.keys().hasOnly([
+          'id', 'societyId', 'name', 'code', 'floors', 'flatsPerFloor',
+          'liftCount', 'supervisorName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasAll(['id', 'societyId', 'name', 'code', 'floors', 'flatsPerFloor', 'createdAt', 'updatedAt'])
+        && isShortString(data.name, 120)
+        && isShortString(data.code, 16)
+        && data.floors is number && data.floors >= 1 && data.floors <= 150
+        && data.flatsPerFloor is number && data.flatsPerFloor >= 1 && data.flatsPerFloor <= 100
+        && (!('liftCount' in data) || (data.liftCount is number && data.liftCount >= 0 && data.liftCount <= 50))
+        && isOptionalString(data, 'supervisorName', 120);
+    }
+
+    function isValidFlat(data, societyId, flatId) {
+      return isValidTenantRecordBase(data, societyId, flatId)
+        && data.keys().hasOnly([
+          'id', 'societyId', 'blockId', 'blockCode', 'floor', 'flatNumber',
+          'configuration', 'areaSqFt', 'ownerName', 'ownerPhone', 'ownerEmail',
+          'occupancyStatus', 'currentTenantName', 'parkingSlot', 'intercomExt',
+          'occupancyHistory', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasAll([
+          'id', 'societyId', 'blockId', 'blockCode', 'floor', 'flatNumber',
+          'configuration', 'areaSqFt', 'occupancyStatus', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.blockId)
+        && isShortString(data.blockCode, 16)
+        && data.floor is number && data.floor >= 0 && data.floor <= 150
+        && isShortString(data.flatNumber, 24)
+        && data.configuration in ['1 BHK', '2 BHK', '3 BHK', '4 BHK', '5 BHK', 'Studio', 'Penthouse', 'Villa', 'Shop']
+        && data.areaSqFt is number && data.areaSqFt >= 50 && data.areaSqFt <= 50000
+        && isOptionalString(data, 'ownerName', 120)
+        && isOptionalString(data, 'ownerPhone', 32)
+        && isOptionalString(data, 'ownerEmail', 160)
+        && data.occupancyStatus in ['Owner Occupied', 'Tenant Occupied', 'Vacant']
+        && isOptionalString(data, 'currentTenantName', 120)
+        && isOptionalString(data, 'parkingSlot', 40)
+        && isOptionalString(data, 'intercomExt', 24)
+        && (!('occupancyHistory' in data) || (data.occupancyHistory is list && data.occupancyHistory.size() <= 100));
+    }
+
+    function isValidResident(data, societyId, residentId) {
+      return isValidTenantRecordBase(data, societyId, residentId)
+        && data.keys().hasOnly([
+          'id', 'societyId', 'flatId', 'flatNumber', 'blockCode', 'name',
+          'status', 'phone', 'email', 'familyMembers', 'familyNames',
+          'emergencyContactName', 'emergencyContactPhone', 'vehicles',
+          'occupancyStartDate', 'moveOutDate', 'isActive', 'ownerUid',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasAll([
+          'id', 'societyId', 'flatId', 'flatNumber', 'blockCode', 'name',
+          'status', 'isActive', 'createdAt', 'updatedAt'
+        ])
+        && data.flatId is string && data.flatId.size() <= 128
+        && isShortString(data.flatNumber, 24)
+        && data.blockCode is string && data.blockCode.size() <= 16
+        && isShortString(data.name, 120)
+        && data.status in ['Owner', 'Tenant']
+        && isOptionalString(data, 'phone', 32)
+        && isOptionalString(data, 'email', 160)
+        && (!('familyMembers' in data) || (data.familyMembers is number && data.familyMembers >= 0 && data.familyMembers <= 50))
+        && (!('familyNames' in data) || (data.familyNames is list && data.familyNames.size() <= 30))
+        && isOptionalString(data, 'emergencyContactName', 120)
+        && isOptionalString(data, 'emergencyContactPhone', 32)
+        && (!('vehicles' in data) || (data.vehicles is list && data.vehicles.size() <= 20))
+        && isOptionalString(data, 'occupancyStartDate', 40)
+        && isOptionalString(data, 'moveOutDate', 40)
+        && data.isActive is bool
+        && isOptionalString(data, 'ownerUid', 128);
+    }
+
+    function isValidResidentPii(data, societyId, residentId) {
+      return isValidTenantRecordBase(data, societyId, residentId)
+        && data.keys().hasOnly([
+          'id', 'societyId', 'residentId', 'ownerUid', 'idProofType',
+          'idProofNumberMasked', 'aadhaarLast4', 'panMasked',
+          'policeVerificationRef', 'leaseAgreementPath', 'emergencyNotes',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasAll(['id', 'societyId', 'residentId', 'createdAt', 'updatedAt'])
+        && isValidId(data.residentId)
+        && isOptionalString(data, 'ownerUid', 128)
+        && isOptionalString(data, 'idProofType', 60)
+        && isOptionalString(data, 'idProofNumberMasked', 40)
+        && isOptionalString(data, 'aadhaarLast4', 8)
+        && isOptionalString(data, 'panMasked', 20)
+        && isOptionalString(data, 'policeVerificationRef', 80)
+        && isOptionalString(data, 'leaseAgreementPath', 256)
+        && isOptionalString(data, 'emergencyNotes', 400);
+    }
+
+    function isValidPendingInvite(data, inviteId) {
+      return data.keys().hasOnly([
+          'id', 'societyId', 'societyName', 'name', 'username', 'email', 'phone',
+          'role', 'flatNumber', 'designation', 'inviteUrl', 'invitedByUid',
+          'status', 'acceptedByUid', 'expiresAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasAll(['id', 'societyId', 'societyName', 'email', 'role', 'invitedByUid', 'status', 'createdAt', 'updatedAt'])
+        && data.id == inviteId
+        && isValidId(data.societyId)
+        && isShortString(data.societyName, 160)
+        && isOptionalString(data, 'name', 120)
+        && isOptionalString(data, 'username', 64)
+        && isShortString(data.email, 160)
+        && isOptionalString(data, 'phone', 32)
+        && isOptionalString(data, 'flatNumber', 40)
+        && isOptionalString(data, 'designation', 120)
+        && isOptionalString(data, 'inviteUrl', 500)
+        && isOptionalString(data, 'acceptedByUid', 128)
+        && data.role in [
+          'Society Admin',
+          'Committee Member',
+          'Facility Manager',
+          'Security Supervisor',
+          'Security Guard',
+          'Accountant',
+          'Resident / Flat Owner',
+          'Tenant',
+          'Vendor'
+        ]
+        && data.status in ['Pending', 'Accepted', 'Revoked']
+        && isShortString(data.invitedByUid, 128)
+        && isValidIsoString(data.createdAt)
+        && isValidIsoString(data.updatedAt);
+    }
+
+    function hasMatchingPendingInvite(inviteId, societyId) {
+      return isVerifiedAuth()
+        && isValidId(inviteId)
+        && exists(/databases/$(database)/documents/pendingInvites/$(inviteId))
+        && get(/databases/$(database)/documents/pendingInvites/$(inviteId)).data.status == 'Pending'
+        && get(/databases/$(database)/documents/pendingInvites/$(inviteId)).data.societyId == societyId
+        && get(/databases/$(database)/documents/pendingInvites/$(inviteId)).data.email == request.auth.token.email;
+    }
+
+    function isValidInvitation(data, societyId, inviteId) {
+      return data.keys().hasOnly([
+          'id', 'societyId', 'name', 'username', 'email', 'phone', 'role',
+          'flatNumber', 'designation', 'inviteUrl', 'invitedByUid', 'status',
+          'expiresAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasAll(['id', 'societyId', 'email', 'role', 'invitedByUid', 'status', 'createdAt'])
+        && data.id == inviteId
+        && data.societyId == societyId
+        && isOptionalString(data, 'name', 120)
+        && isOptionalString(data, 'username', 64)
+        && isShortString(data.email, 160)
+        && isOptionalString(data, 'phone', 32)
+        && isOptionalString(data, 'inviteUrl', 500)
+        && data.role in [
+          'Society Admin',
+          'Committee Member',
+          'Facility Manager',
+          'Security Supervisor',
+          'Security Guard',
+          'Accountant',
+          'Resident / Flat Owner',
+          'Tenant',
+          'Vendor'
+        ]
+        && data.status in ['Pending', 'Accepted', 'Revoked', 'Expired']
+        && isValidIsoString(data.createdAt);
+    }
+
+    function isValidTenantRecordBase(data, societyId, docId) {
+      return data.keys().hasAll(['id', 'societyId', 'createdAt', 'updatedAt'])
+        && data.keys().size() <= 40
+        && data.id == docId
+        && data.societyId == societyId
+        && isValidIsoString(data.createdAt)
+        && isValidIsoString(data.updatedAt);
+    }
+
+    function isValidAuditLog(data, logId) {
+      return data.keys().hasOnly(['id', 'societyId', 'actorUid', 'actorEmail', 'action', 'module', 'summary', 'createdAt'])
+        && data.keys().hasAll(['id', 'actorUid', 'action', 'module', 'summary', 'createdAt'])
+        && data.id == logId
+        && data.actorUid == request.auth.uid
+        && isShortString(data.action, 80)
+        && isShortString(data.module, 80)
+        && isShortString(data.summary, 400)
+        && isValidIsoString(data.createdAt);
+    }
+
+    function isValidDailyHelp(data, societyId, staffId) {
+      return isValidTenantRecordBase(data, societyId, staffId)
+        && data.keys().hasOnly([
+          'id', 'societyId', 'passCode', 'name', 'category', 'phone',
+          'assignedFlats', 'idProofType', 'policeVerified', 'rating',
+          'ratingCount', 'insideStatus', 'lastEntryTime', 'lastExitTime',
+          'attendanceDaysThisMonth', 'monthlySalaryNote', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && isShortString(data.passCode, 16)
+        && isShortString(data.name, 120)
+        && isShortString(data.category, 60)
+        && isShortString(data.phone, 32)
+        && data.assignedFlats is list && data.assignedFlats.size() <= 40
+        && data.policeVerified is bool
+        && data.insideStatus in ['Inside', 'Outside']
+        && data.status in ['Active', 'Blocked'];
+    }
+
+    function isValidParcelPass(data, societyId, passId) {
+      return isValidTenantRecordBase(data, societyId, passId)
+        && data.keys().hasOnly([
+          'id', 'societyId', 'passType', 'passCode', 'flatNumber',
+          'residentName', 'partnerOrPerson', 'itemSummary', 'gateName',
+          'rackSlot', 'validDate', 'status', 'handledBy',
+          'createdAt', 'updatedAt'
+        ])
+        && data.passType in ['Leave at Gate', 'Parcel Desk', 'Material Gate Pass', 'Child Exit Approval']
+        && isShortString(data.passCode, 16)
+        && isShortString(data.flatNumber, 24)
+        && isShortString(data.residentName, 120)
+        && isShortString(data.partnerOrPerson, 120)
+        && isShortString(data.itemSummary, 240)
+        && data.status in ['Pre-Approved', 'At Gate', 'Pending Parent Approval', 'Approved', 'Collected', 'Completed', 'Rejected'];
+    }
+
+    function isValidVehicle(data, societyId, vehicleId) {
+      return isValidTenantRecordBase(data, societyId, vehicleId)
+        && data.keys().hasOnly([
+          'id', 'societyId', 'registrationNumber', 'vehicleType', 'makeModel',
+          'color', 'flatNumber', 'ownerName', 'parkingSlot', 'rfidTagCode',
+          'evChargingEnabled', 'stickerStatus', 'wrongParkingAlertsCount',
+          'lastAlertNote', 'createdAt', 'updatedAt'
+        ])
+        && isShortString(data.registrationNumber, 32)
+        && data.vehicleType in ['4-Wheeler', '2-Wheeler', 'EV 4-Wheeler', 'EV 2-Wheeler']
+        && isShortString(data.makeModel, 100)
+        && isShortString(data.flatNumber, 24)
+        && isShortString(data.ownerName, 120)
+        && data.evChargingEnabled is bool
+        && data.stickerStatus in ['Issued', 'Pending', 'Revoked']
+        && data.wrongParkingAlertsCount is number && data.wrongParkingAlertsCount >= 0 && data.wrongParkingAlertsCount <= 1000;
+    }
+
+    function isValidCommunityPost(data, societyId, postId) {
+      return isValidTenantRecordBase(data, societyId, postId)
+        && data.keys().hasOnly([
+          'id', 'societyId', 'postType', 'title', 'body', 'category',
+          'authorUid', 'authorName', 'flatNumber', 'priceInr', 'classifiedKind',
+          'pollOptions', 'votedUids', 'replies', 'likesCount', 'status',
+          'closesAt', 'createdAt', 'updatedAt'
+        ])
+        && data.postType in ['Poll', 'Discussion', 'Classified']
+        && isShortString(data.title, 180)
+        && isShortString(data.body, 2000)
+        && isShortString(data.authorUid, 128)
+        && isShortString(data.authorName, 120)
+        && (!('pollOptions' in data) || (data.pollOptions is list && data.pollOptions.size() <= 10))
+        && (!('votedUids' in data) || (data.votedUids is list && data.votedUids.size() <= 500))
+        && (!('replies' in data) || (data.replies is list && data.replies.size() <= 100))
+        && data.likesCount is number && data.likesCount >= 0 && data.likesCount <= 10000
+        && data.status in ['Open', 'Closed', 'Sold'];
+    }
+
+    function isValidSosAlert(data, societyId, alertId) {
+      return isValidTenantRecordBase(data, societyId, alertId)
+        && data.keys().hasOnly([
+          'id', 'societyId', 'alertType', 'flatNumber', 'triggeredByUid',
+          'triggeredByName', 'locationNote', 'status', 'acknowledgedBy',
+          'resolvedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.alertType in ['Medical Emergency', 'Fire Alert', 'Lift Stuck', 'Security Threat']
+        && isShortString(data.flatNumber, 24)
+        && isShortString(data.triggeredByUid, 128)
+        && isShortString(data.triggeredByName, 120)
+        && isShortString(data.locationNote, 240)
+        && data.status in ['Active', 'Acknowledged', 'Resolved'];
+    }
+
+    // =========================================================================
+    // PLATFORM-LEVEL COLLECTIONS
+    // =========================================================================
+    match /platformConfig/{configId} {
+      allow get: if isAuthenticated() && configId == 'bootstrap';
+      allow list: if false;
+      allow create: if isVerifiedAuth()
+        && configId == 'bootstrap'
+        && isOwnerEmail()
+        && !exists(/databases/$(database)/documents/platformConfig/bootstrap)
+        && isValidBootstrapConfig(request.resource.data);
+      allow update, delete: if false;
+    }
+
+    match /platform_admins/{uid} {
+      allow get: if isVerifiedAuth() && isValidId(uid) && (request.auth.uid == uid || isPlatformSuperAdmin());
+      allow list: if isPlatformSuperAdmin();
+      allow create: if isVerifiedAuth()
+        && isValidId(uid)
+        && isValidPlatformAdmin(request.resource.data, uid)
+        && (
+          (uid == request.auth.uid && isOwnerEmail() && !exists(/databases/$(database)/documents/platformConfig/bootstrap))
+          || isPlatformSuperAdmin()
+        );
+      allow update: if isPlatformSuperAdmin()
+        && isValidId(uid)
+        && isValidPlatformAdmin(request.resource.data, uid)
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'status', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /users/{uid} {
+      allow get: if isAuthenticated() && isValidId(uid) && (request.auth.uid == uid || isPlatformSuperAdmin());
+      allow list: if isPlatformSuperAdmin();
+      allow create: if isVerifiedAuth()
+        && isValidId(uid)
+        && request.auth.uid == uid
+        && isValidUserProfile(request.resource.data, uid)
+        && request.resource.data.status == 'Active'
+        && (!('societyIds' in request.resource.data) || request.resource.data.societyIds.size() == 0);
+      allow update: if isVerifiedAuth()
+        && isValidId(uid)
+        && isValidUserProfile(request.resource.data, uid)
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.createdAt == resource.data.createdAt
+        && (
+          (request.auth.uid == uid
+            && request.resource.data.status == resource.data.status
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'username', 'phone', 'lastLoginAt', 'updatedAt']))
+          || isPlatformSuperAdmin()
+        );
+      allow delete: if false;
+    }
+
+    match /subscriptionPlans/{planId} {
+      allow get, list: if isAuthenticated();
+      allow create: if isPlatformSuperAdmin()
+        && isValidId(planId)
+        && isValidSubscriptionPlan(request.resource.data, planId);
+      allow update: if isPlatformSuperAdmin()
+        && isValidId(planId)
+        && isValidSubscriptionPlan(request.resource.data, planId)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.code == resource.data.code;
+      allow delete: if false;
+    }
+
+    match /platformAuditLogs/{logId} {
+      allow get, list: if isPlatformSuperAdmin();
+      allow create: if isVerifiedAuth()
+        && isValidId(logId)
+        && isValidAuditLog(request.resource.data, logId);
+      allow update, delete: if false;
+    }
+
+    // Email-scoped pending invitations so invited Society Admins and members can claim
+    // access to ONLY their own assigned society without seeing any other society.
+    match /pendingInvites/{inviteId} {
+      allow get: if isValidId(inviteId) && (
+        isPlatformSuperAdmin()
+        || (isVerifiedAuth() && resource.data.email == request.auth.token.email)
+      );
+      allow list: if isPlatformSuperAdmin()
+        || (isVerifiedAuth() && resource.data.email == request.auth.token.email);
+
+      allow create: if isVerifiedAuth()
+        && isValidId(inviteId)
+        && isValidPendingInvite(request.resource.data, inviteId)
+        && request.resource.data.status == 'Pending'
+        && request.resource.data.invitedByUid == request.auth.uid
+        && (isPlatformSuperAdmin() || isSocietyAdmin(request.resource.data.societyId));
+
+      allow update: if isVerifiedAuth()
+        && isValidId(inviteId)
+        && isValidPendingInvite(request.resource.data, inviteId)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.societyId == resource.data.societyId
+        && request.resource.data.email == resource.data.email
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.createdAt == resource.data.createdAt
+        && (
+          isPlatformSuperAdmin()
+          || isSocietyAdmin(resource.data.societyId)
+          || (
+            resource.data.status == 'Pending'
+            && resource.data.email == request.auth.token.email
+            && request.resource.data.status == 'Accepted'
+            && request.resource.data.acceptedByUid == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'acceptedByUid', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(inviteId) && (isPlatformSuperAdmin() || isSocietyAdmin(resource.data.societyId));
+    }
+
+    // =========================================================================
+    // MULTI-TENANT SOCIETIES ROOT
+    // =========================================================================
+    match /societies/{societyId} {
+      // Strict multi-tenant isolation: non-SuperAdmins can ONLY read societies they belong to
+      allow get: if isValidId(societyId) && (
+        isPlatformSuperAdmin()
+        || (isAuthenticated() && (request.auth.uid in resource.data.memberUids || isActiveMember(societyId)))
+      );
+      allow list: if isPlatformSuperAdmin()
+        || (isAuthenticated() && request.auth.uid in resource.data.memberUids);
+
+      // Only Platform Super Admin can provision new tenant societies (blocks public privilege escalation)
+      allow create: if isPlatformSuperAdmin()
+        && isValidId(societyId)
+        && isValidSociety(request.resource.data, societyId)
+        && request.resource.data.createdBy == request.auth.uid;
+
+      allow update: if isVerifiedAuth()
+        && isValidId(societyId)
+        && isValidSociety(request.resource.data, societyId)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.createdBy == resource.data.createdBy
+        && (
+          isPlatformSuperAdmin()
+          || isSocietyAdmin(societyId)
+          || (
+            'lastJoinedInviteId' in request.resource.data
+            && hasMatchingPendingInvite(request.resource.data.lastJoinedInviteId, societyId)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberUids', 'lastJoinedInviteId', 'updatedAt'])
+            && request.auth.uid in request.resource.data.memberUids
+            && request.resource.data.memberUids.hasAll(resource.data.memberUids)
+            && request.resource.data.memberUids.size() <= resource.data.memberUids.size() + 1
+          )
+        );
+
+      allow delete: if isValidId(societyId) && isPlatformSuperAdmin();
+
+      // -----------------------------------------------------------------------
+      // SOCIETY MEMBERS & INVITATIONS
+      // -----------------------------------------------------------------------
+      match /members/{uid} {
+        allow get: if isValidId(societyId) && isValidId(uid) && (
+          isPlatformSuperAdmin()
+          || (isAuthenticated() && request.auth.uid == uid)
+          || isActiveMember(societyId)
+        );
+        allow list: if isPlatformSuperAdmin() || isActiveMember(societyId);
+
+        // Strict RBAC: Public users cannot self-assign roles unless claiming a verified pending invite
+        allow create: if isVerifiedAuth()
+          && isValidId(societyId)
+          && isValidId(uid)
+          && isValidSocietyMember(request.resource.data, societyId, uid)
+          && societyExists(societyId)
+          && (
+            isPlatformSuperAdmin()
+            || (isSocietyAdmin(societyId) && request.resource.data.role != 'Platform Super Admin')
+            || (
+              uid == request.auth.uid
+              && 'inviteId' in request.resource.data
+              && hasMatchingPendingInvite(request.resource.data.inviteId, societyId)
+              && request.resource.data.role == get(/databases/$(database)/documents/pendingInvites/$(request.resource.data.inviteId)).data.role
+              && request.resource.data.role != 'Platform Super Admin'
+              && request.resource.data.membershipStatus == 'Active'
+            )
+          );
+
+        allow update: if isVerifiedAuth()
+          && isValidId(societyId)
+          && isValidId(uid)
+          && isValidSocietyMember(request.resource.data, societyId, uid)
+          && request.resource.data.uid == resource.data.uid
+          && request.resource.data.societyId == resource.data.societyId
+          && request.resource.data.createdAt == resource.data.createdAt
+          && (
+            isPlatformSuperAdmin()
+            || (isSocietyAdmin(societyId) && request.resource.data.role != 'Platform Super Admin')
+          );
+
+        allow delete: if isValidId(societyId)
+          && isValidId(uid)
+          && (isPlatformSuperAdmin() || isSocietyAdmin(societyId))
+          && uid != request.auth.uid;
+      }
+
+      match /invitations/{inviteId} {
+        allow get: if isValidId(societyId) && isValidId(inviteId) && (
+          isPlatformSuperAdmin()
+          || isSocietyAdmin(societyId)
+          || (isVerifiedAuth() && resource.data.email == request.auth.token.email)
+        );
+        allow list: if isPlatformSuperAdmin() || isSocietyAdmin(societyId);
+
+        allow create: if isVerifiedAuth()
+          && isValidId(societyId)
+          && isValidId(inviteId)
+          && isValidInvitation(request.resource.data, societyId, inviteId)
+          && request.resource.data.status == 'Pending'
+          && request.resource.data.invitedByUid == request.auth.uid
+          && societyExists(societyId)
+          && (isPlatformSuperAdmin() || isSocietyAdmin(societyId));
+
+        allow update: if isVerifiedAuth()
+          && isValidId(societyId)
+          && isValidId(inviteId)
+          && isValidInvitation(request.resource.data, societyId, inviteId)
+          && resource.data.status == 'Pending'
+          && request.resource.data.id == resource.data.id
+          && request.resource.data.societyId == resource.data.societyId
+          && request.resource.data.email == resource.data.email
+          && request.resource.data.role == resource.data.role
+          && (
+            isPlatformSuperAdmin()
+            || isSocietyAdmin(societyId)
+            || (resource.data.email == request.auth.token.email
+              && request.resource.data.status == 'Accepted'
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt']))
+          );
+
+        allow delete: if isValidId(societyId) && isValidId(inviteId) && (isPlatformSuperAdmin() || isSocietyAdmin(societyId));
+      }
+
+      // -----------------------------------------------------------------------
+      // RESTRICTED RESIDENT PII (Strict Split-Collection PII Isolation)
+      // -----------------------------------------------------------------------
+      match /residentPii/{residentId} {
+        allow get: if isValidId(societyId) && isValidId(residentId) && (
+          isPlatformSuperAdmin()
+          || hasSocietyRole(societyId, ['Society Admin', 'Committee Member', 'Facility Manager', 'Accountant'])
+          || (isActiveMember(societyId) && resource.data.ownerUid == request.auth.uid)
+        );
+        allow list: if isPlatformSuperAdmin()
+          || hasSocietyRole(societyId, ['Society Admin', 'Committee Member', 'Facility Manager', 'Accountant']);
+        allow create: if isVerifiedAuth()
+          && isValidId(societyId)
+          && isValidId(residentId)
+          && isValidResidentPii(request.resource.data, societyId, residentId)
+          && societyExists(societyId)
+          && isSocietyLeadership(societyId);
+        allow update: if isVerifiedAuth()
+          && isValidId(societyId)
+          && isValidId(residentId)
+          && isValidResidentPii(request.resource.data, societyId, residentId)
+          && request.resource.data.id == resource.data.id
+          && request.resource.data.societyId == resource.data.societyId
+          && request.resource.data.residentId == resource.data.residentId
+          && request.resource.data.createdAt == resource.data.createdAt
+          && isSocietyLeadership(societyId);
+        allow delete: if isValidId(societyId) && isValidId(residentId) && (isPlatformSuperAdmin() || isSocietyAdmin(societyId));
+      }
+
+      // -----------------------------------------------------------------------
+      // COMMUNITY STRUCTURE (Blocks, Flats, Residents — Strict Tenant Separation)
+      // -----------------------------------------------------------------------
+      match /blocks/{blockId} {
+        allow get: if isValidId(societyId) && isValidId(blockId) && (isPlatformSuperAdmin() || isActiveMember(societyId));
+        allow list: if isPlatformSuperAdmin() || isActiveMember(societyId);
+        allow create: if isVerifiedAuth()
+          && isValidId(societyId)
+          && isValidId(blockId)
+          && isValidBlock(request.resource.data, societyId, blockId)
+          && societyExists(societyId)
+          && isSocietyLeadership(societyId);
+        allow update: if isVerifiedAuth()
+          && isValidId(societyId)
+          && isValidId(blockId)
+          && isValidBlock(request.resource.data, societyId, blockId)
+          && request.resource.data.id == resource.data.id
+          && request.resource.data.societyId == resource.data.societyId
+          && request.resource.data.createdAt == resource.data.createdAt
+          && isSocietyLeadership(societyId);
+        allow delete: if isValidId(societyId) && isValidId(blockId) && (isPlatformSuperAdmin() || isSocietyAdmin(societyId));
+      }
+
+      match /flats/{flatId} {
+        allow get: if isValidId(societyId) && isValidId(flatId) && (isPlatformSuperAdmin() || isActiveMember(societyId));
+        allow list: if isPlatformSuperAdmin() || isActiveMember(societyId);
+        allow create: if isVerifiedAuth()
+          && isValidId(societyId)
+          && isValidId(flatId)
+          && isValidFlat(request.resource.data, societyId, flatId)
+          && societyExists(societyId)
+          && isSocietyLeadership(societyId);
+        allow update: if isVerifiedAuth()
+          && isValidId(societyId)
+          && isValidId(flatId)
+          && isValidFlat(request.resource.data, societyId, flatId)
+          && request.resource.data.id == resource.data.id
+          && request.resource.data.societyId == resource.data.societyId
+          && request.resource.data.createdAt == resource.data.createdAt
+          && isSocietyLeadership(societyId);
+        allow delete: if isValidId(societyId) && isValidId(flatId) && (isPlatformSuperAdmin() || isSocietyAdmin(societyId));
+      }
+
+      match /residents/{residentId} {
+        allow get: if isValidId(societyId) && isValidId(residentId) && (
+          isPlatformSuperAdmin()
+          || hasSocietyRole(societyId, ['Society Admin', 'Committee Member', 'Facility Manager', 'Security Supervisor', 'Accountant', 'Resident / Flat Owner', 'Tenant'])
+        );
+        allow list: if isPlatformSuperAdmin()
+          || hasSocietyRole(societyId, ['Society Admin', 'Committee Member', 'Facility Manager', 'Security Supervisor', 'Accountant', 'Resident / Flat Owner', 'Tenant']);
+        allow create: if isVerifiedAuth()
+          && isValidId(societyId)
+          && isValidId(residentId)
+          && isValidResident(request.resource.data, societyId, residentId)
+          && societyExists(societyId)
+          && isSocietyLeadership(societyId);
+        allow update: if isVerifiedAuth()
+          && isValidId(societyId)
+          && isValidId(residentId)
+          && isValidResident(request.resource.data, societyId, residentId)
+          && request.resource.data.id == resource.data.id
+          && request.resource.data.societyId == resource.data.societyId
+          && request.resource.data.createdAt == resource.data.createdAt
+          && isSocietyLeadership(societyId);
+        allow delete: if isValidId(societyId) && isValidId(residentId) && isSocietyLeadership(societyId);
+      }
+
+      // -----------------------------------------------------------------------
+      // OPERATIONS (Complaints, Vendors, Work Orders, Assets, AMCs, PMs)
+      // -----------------------------------------------------------------------
+      match /complaints/{complaintId} {
+        allow get, list: if isPlatformSuperAdmin() || isActiveMember(societyId);
+        allow create: if isVerifiedAuth()
+          && (isPlatformSuperAdmin() || isActiveMember(societyId))
+          && isValidId(complaintId)
+          && isValidTenantRecordBase(request.resource.data, societyId, complaintId);
+        allow update: if isVerifiedAuth()
+          && isValidTenantRecordBase(request.resource.data, societyId, complaintId)
+          && request.resource.data.societyId == resource.data.societyId
+          && request.resource.data.id == resource.data.id
+          && (
+            isSocietyOps(societyId)
+            || (isActiveMember(societyId)
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['comments', 'history', 'updatedAt']))
+          );
+        allow delete: if isSocietyOps(societyId);
+      }
+
+      match /vendors/{vendorId} {
+        allow get, list: if isPlatformSuperAdmin() || hasSocietyRole(societyId, ['Society Admin', 'Committee Member', 'Facility Manager', 'Accountant', 'Vendor']);
+        allow create: if isSocietyOps(societyId)
+          && isValidId(vendorId)
+          && isValidTenantRecordBase(request.resource.data, societyId, vendorId);
+        allow update: if isSocietyOps(societyId)
+          && isValidTenantRecordBase(request.resource.data, societyId, vendorId)
+          && request.resource.data.societyId == resource.data.societyId;
+        allow delete: if isSocietyOps(societyId);
+      }
+
+      match /workOrders/{workOrderId} {
+        allow get, list: if isPlatformSuperAdmin() || hasSocietyRole(societyId, ['Society Admin', 'Committee Member', 'Facility Manager', 'Accountant', 'Vendor']);
+        allow create: if isSocietyOps(societyId)
+          && isValidId(workOrderId)
+          && isValidTenantRecordBase(request.resource.data, societyId, workOrderId);
+        allow update: if (isSocietyOps(societyId) || hasSocietyRole(societyId, ['Vendor']))
+          && isValidTenantRecordBase(request.resource.data, societyId, workOrderId)
+          && request.resource.data.societyId == resource.data.societyId;
+        allow delete: if isSocietyOps(societyId);
+      }
+
+      match /assets/{assetId} {
+        allow get, list: if isPlatformSuperAdmin() || hasSocietyRole(societyId, ['Society Admin', 'Committee Member', 'Facility Manager', 'Vendor']);
+        allow create: if isSocietyOps(societyId)
+          && isValidId(assetId)
+          && isValidTenantRecordBase(request.resource.data, societyId, assetId);
+        allow update: if isSocietyOps(societyId)
+          && isValidTenantRecordBase(request.resource.data, societyId, assetId)
+          && request.resource.data.societyId == resource.data.societyId;
+        allow delete: if isSocietyOps(societyId);
+      }
+
+      match /amcs/{amcId} {
+        allow get, list: if isPlatformSuperAdmin() || hasSocietyRole(societyId, ['Society Admin', 'Committee Member', 'Facility Manager', 'Accountant', 'Vendor']);
+        allow create: if isSocietyOps(societyId)
+          && isValidId(amcId)
+          && isValidTenantRecordBase(request.resource.data, societyId, amcId);
+        allow update: if isSocietyOps(societyId)
+          && isValidTenantRecordBase(request.resource.data, societyId, amcId)
+          && request.resource.data.societyId == resource.data.societyId;
+        allow delete: if isSocietyOps(societyId);
+      }
+
+      match /preventiveMaintenances/{pmId} {
+        allow get, list: if isPlatformSuperAdmin() || hasSocietyRole(societyId, ['Society Admin', 'Committee Member', 'Facility Manager', 'Vendor']);
+        allow create: if isSocietyOps(societyId)
+          && isValidId(pmId)
+          && isValidTenantRecordBase(request.resource.data, societyId, pmId);
+        allow update: if (isSocietyOps(societyId) || hasSocietyRole(societyId, ['Vendor']))
+          && isValidTenantRecordBase(request.resource.data, societyId, pmId)
+          && request.resource.data.societyId == resource.data.societyId;
+        allow delete: if isSocietyOps(societyId);
+      }
+
+      // -----------------------------------------------------------------------
+      // SECURITY & VISITORS
+      // -----------------------------------------------------------------------
+      match /guards/{guardId} {
+        allow get, list: if isSocietySecurity(societyId);
+        allow create: if isSocietySecurity(societyId)
+          && isValidId(guardId)
+          && isValidTenantRecordBase(request.resource.data, societyId, guardId);
+        allow update: if isSocietySecurity(societyId)
+          && isValidTenantRecordBase(request.resource.data, societyId, guardId)
+          && request.resource.data.societyId == resource.data.societyId;
+        allow delete: if isSocietyOps(societyId);
+      }
+
+      match /incidents/{incidentId} {
+        allow get, list: if isSocietySecurity(societyId);
+        allow create: if isSocietySecurity(societyId)
+          && isValidId(incidentId)
+          && isValidTenantRecordBase(request.resource.data, societyId, incidentId);
+        allow update: if isSocietySecurity(societyId)
+          && isValidTenantRecordBase(request.resource.data, societyId, incidentId)
+          && request.resource.data.societyId == resource.data.societyId;
+        allow delete: if isSocietyOps(societyId);
+      }
+
+      match /handovers/{handoverId} {
+        allow get, list: if isSocietySecurity(societyId);
+        allow create: if isSocietySecurity(societyId)
+          && isValidId(handoverId)
+          && isValidTenantRecordBase(request.resource.data, societyId, handoverId);
+        allow update, delete: if isSocietyOps(societyId);
+      }
+
+      match /patrolCheckpoints/{checkpointId} {
+        allow get, list: if isSocietySecurity(societyId);
+        allow create: if isSocietySecurity(societyId)
+          && isValidId(checkpointId)
+          && isValidTenantRecordBase(request.resource.data, societyId, checkpointId);
+        allow update: if isSocietySecurity(societyId)
+          && isValidTenantRecordBase(request.resource.data, societyId, checkpointId)
+          && request.resource.data.societyId == resource.data.societyId;
+        allow delete: if isSocietyOps(societyId);
+      }
+
+      match /visitors/{visitorId} {
+        allow get, list: if isPlatformSuperAdmin() || isActiveMember(societyId);
+        allow create: if isVerifiedAuth()
+          && (isPlatformSuperAdmin() || isActiveMember(societyId))
+          && isValidId(visitorId)
+          && isValidTenantRecordBase(request.resource.data, societyId, visitorId);
+        allow update: if isVerifiedAuth()
+          && isValidTenantRecordBase(request.resource.data, societyId, visitorId)
+          && request.resource.data.societyId == resource.data.societyId
+          && (
+            isSocietySecurity(societyId)
+            || (isActiveMember(societyId)
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['residentApproval', 'status', 'exitTime', 'updatedAt']))
+          );
+        allow delete: if isSocietyOps(societyId);
+      }
+
+      // -----------------------------------------------------------------------
+      // FINANCE, BILLING & BOOKINGS (Strict Financial Protection)
+      // -----------------------------------------------------------------------
+      match /invoices/{invoiceId} {
+        allow get, list: if isPlatformSuperAdmin()
+          || isSocietyFinance(societyId)
+          || hasSocietyRole(societyId, ['Resident / Flat Owner', 'Tenant']);
+        allow create: if isSocietyFinance(societyId)
+          && isValidId(invoiceId)
+          && isValidTenantRecordBase(request.resource.data, societyId, invoiceId);
+        allow update: if isSocietyFinance(societyId)
+          && isValidTenantRecordBase(request.resource.data, societyId, invoiceId)
+          && request.resource.data.societyId == resource.data.societyId;
+        allow delete: if isPlatformSuperAdmin() || isSocietyAdmin(societyId);
+      }
+
+      match /transactions/{txnId} {
+        allow get, list: if isPlatformSuperAdmin() || isSocietyFinance(societyId);
+        allow create: if isSocietyFinance(societyId)
+          && isValidId(txnId)
+          && isValidTenantRecordBase(request.resource.data, societyId, txnId);
+        allow update: if (isPlatformSuperAdmin() || isSocietyAdmin(societyId))
+          && isValidTenantRecordBase(request.resource.data, societyId, txnId)
+          && request.resource.data.societyId == resource.data.societyId;
+        allow delete: if false;
+      }
+
+      match /budgets/{budgetId} {
+        allow get, list: if isPlatformSuperAdmin() || isSocietyFinance(societyId);
+        allow create: if isSocietyFinance(societyId)
+          && isValidId(budgetId)
+          && isValidTenantRecordBase(request.resource.data, societyId, budgetId);
+        allow update: if isSocietyFinance(societyId)
+          && isValidTenantRecordBase(request.resource.data, societyId, budgetId)
+          && request.resource.data.societyId == resource.data.societyId;
+        allow delete: if isPlatformSuperAdmin() || isSocietyAdmin(societyId);
+      }
+
+      match /bookings/{bookingId} {
+        allow get, list: if isPlatformSuperAdmin() || isActiveMember(societyId);
+        allow create: if isVerifiedAuth()
+          && (isPlatformSuperAdmin() || isActiveMember(societyId))
+          && isValidId(bookingId)
+          && isValidTenantRecordBase(request.resource.data, societyId, bookingId);
+        allow update: if (isSocietyOps(societyId) || (isActiveMember(societyId) && request.resource.data.status == 'Cancelled'))
+          && isValidTenantRecordBase(request.resource.data, societyId, bookingId)
+          && request.resource.data.societyId == resource.data.societyId;
+        allow delete: if isSocietyOps(societyId);
+      }
+
+      // -----------------------------------------------------------------------
+      // GOVERNANCE, DOCUMENTS, PAYMENT ACCOUNTS & AUDIT LOGS
+      // -----------------------------------------------------------------------
+      match /announcements/{annId} {
+        allow get, list: if isPlatformSuperAdmin() || isActiveMember(societyId);
+        allow create: if isSocietyOps(societyId)
+          && isValidId(annId)
+          && isValidTenantRecordBase(request.resource.data, societyId, annId);
+        allow update: if isSocietyOps(societyId)
+          && isValidTenantRecordBase(request.resource.data, societyId, annId)
+          && request.resource.data.societyId == resource.data.societyId;
+        allow delete: if isSocietyOps(societyId);
+      }
+
+      match /meetings/{meetingId} {
+        allow get, list: if isPlatformSuperAdmin() || isActiveMember(societyId);
+        allow create: if isSocietyLeadership(societyId)
+          && isValidId(meetingId)
+          && isValidTenantRecordBase(request.resource.data, societyId, meetingId);
+        allow update: if isSocietyLeadership(societyId)
+          && isValidTenantRecordBase(request.resource.data, societyId, meetingId)
+          && request.resource.data.societyId == resource.data.societyId;
+        allow delete: if isSocietyLeadership(societyId);
+      }
+
+      match /activities/{activityId} {
+        allow get, list: if isPlatformSuperAdmin() || isActiveMember(societyId);
+        allow create: if isVerifiedAuth()
+          && (isPlatformSuperAdmin() || isActiveMember(societyId))
+          && isValidId(activityId)
+          && isValidTenantRecordBase(request.resource.data, societyId, activityId);
+        allow update, delete: if false;
+      }
+
+      match /documents/{docId} {
+        allow get, list: if isPlatformSuperAdmin() || isActiveMember(societyId);
+        allow create: if isVerifiedAuth()
+          && (isPlatformSuperAdmin() || isActiveMember(societyId))
+          && isValidId(docId)
+          && isValidTenantRecordBase(request.resource.data, societyId, docId);
+        allow update: if isSocietyOps(societyId)
+          && isValidTenantRecordBase(request.resource.data, societyId, docId)
+          && request.resource.data.societyId == resource.data.societyId;
+        allow delete: if isSocietyOps(societyId);
+      }
+
+      match /paymentAccounts/{accountId} {
+        allow get, list: if isPlatformSuperAdmin() || isSocietyFinance(societyId);
+        allow create: if (isPlatformSuperAdmin() || isSocietyAdmin(societyId))
+          && isValidId(accountId)
+          && isValidTenantRecordBase(request.resource.data, societyId, accountId);
+        allow update: if (isPlatformSuperAdmin() || isSocietyAdmin(societyId))
+          && isValidTenantRecordBase(request.resource.data, societyId, accountId)
+          && request.resource.data.societyId == resource.data.societyId;
+        allow delete: if isPlatformSuperAdmin();
+      }
+
+      match /auditLogs/{logId} {
+        allow get, list: if isPlatformSuperAdmin() || isSocietyFinance(societyId);
+        allow create: if isVerifiedAuth()
+          && (isPlatformSuperAdmin() || isActiveMember(societyId))
+          && isValidId(logId)
+          && isValidAuditLog(request.resource.data, logId)
+          && request.resource.data.societyId == societyId;
+        allow update, delete: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // MYGATE COMMUNITY & SMART GATE EXTENSIONS
+      // -----------------------------------------------------------------------
+      match /dailyHelp/{staffId} {
+        allow get, list: if isPlatformSuperAdmin() || isActiveMember(societyId);
+        allow create: if isSocietySecurity(societyId)
+          && isValidId(staffId)
+          && isValidDailyHelp(request.resource.data, societyId, staffId);
+        allow update: if isVerifiedAuth()
+          && isValidDailyHelp(request.resource.data, societyId, staffId)
+          && request.resource.data.societyId == resource.data.societyId
+          && request.resource.data.id == resource.data.id
+          && (
+            isSocietySecurity(societyId)
+            || (isActiveMember(societyId)
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['assignedFlats', 'rating', 'ratingCount', 'updatedAt']))
+          );
+        allow delete: if isSocietyOps(societyId);
+      }
+
+      match /parcelsAndPasses/{passId} {
+        allow get, list: if isPlatformSuperAdmin() || isActiveMember(societyId);
+        allow create: if isVerifiedAuth()
+          && (isPlatformSuperAdmin() || isActiveMember(societyId))
+          && isValidId(passId)
+          && isValidParcelPass(request.resource.data, societyId, passId);
+        allow update: if isVerifiedAuth()
+          && isValidParcelPass(request.resource.data, societyId, passId)
+          && request.resource.data.societyId == resource.data.societyId
+          && request.resource.data.id == resource.data.id
+          && (
+            isSocietySecurity(societyId)
+            || (isActiveMember(societyId)
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt']))
+          );
+        allow delete: if isSocietyOps(societyId);
+      }
+
+      match /vehicles/{vehicleId} {
+        allow get, list: if isPlatformSuperAdmin() || isActiveMember(societyId);
+        allow create: if isSocietySecurity(societyId)
+          && isValidId(vehicleId)
+          && isValidVehicle(request.resource.data, societyId, vehicleId);
+        allow update: if isVerifiedAuth()
+          && isValidVehicle(request.resource.data, societyId, vehicleId)
+          && request.resource.data.societyId == resource.data.societyId
+          && request.resource.data.id == resource.data.id
+          && (
+            isSocietySecurity(societyId)
+            || (isActiveMember(societyId)
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['wrongParkingAlertsCount', 'lastAlertNote', 'updatedAt']))
+          );
+        allow delete: if isSocietyOps(societyId);
+      }
+
+      match /communityPosts/{postId} {
+        allow get, list: if isPlatformSuperAdmin() || isActiveMember(societyId);
+        allow create: if isVerifiedAuth()
+          && (isPlatformSuperAdmin() || isActiveMember(societyId))
+          && isValidId(postId)
+          && isValidCommunityPost(request.resource.data, societyId, postId)
+          && request.resource.data.authorUid == request.auth.uid;
+        allow update: if isVerifiedAuth()
+          && isValidCommunityPost(request.resource.data, societyId, postId)
+          && request.resource.data.societyId == resource.data.societyId
+          && request.resource.data.id == resource.data.id
+          && request.resource.data.authorUid == resource.data.authorUid
+          && (
+            isSocietyOps(societyId)
+            || resource.data.authorUid == request.auth.uid
+            || (isActiveMember(societyId)
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['pollOptions', 'votedUids', 'replies', 'likesCount', 'updatedAt']))
+          );
+        allow delete: if isSocietyOps(societyId)
+          || (isActiveMember(societyId) && resource.data.authorUid == request.auth.uid);
+      }
+
+      match /sosAlerts/{alertId} {
+        allow get, list: if isPlatformSuperAdmin() || isActiveMember(societyId);
+        allow create: if isVerifiedAuth()
+          && (isPlatformSuperAdmin() || isActiveMember(societyId))
+          && isValidId(alertId)
+          && isValidSosAlert(request.resource.data, societyId, alertId)
+          && request.resource.data.triggeredByUid == request.auth.uid
+          && request.resource.data.status == 'Active';
+        allow update: if isSocietySecurity(societyId)
+          && isValidSosAlert(request.resource.data, societyId, alertId)
+          && request.resource.data.societyId == resource.data.societyId
+          && request.resource.data.id == resource.data.id
+          && request.resource.data.triggeredByUid == resource.data.triggeredByUid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'acknowledgedBy', 'resolvedAt', 'updatedAt']);
+        allow delete: if false;
+      }
+    }
+  }
+}

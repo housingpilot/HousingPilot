@@ -1,0 +1,103 @@
+rules_version = '2';
+
+// HousingPilot Firebase Cloud Storage Security Rules
+// Private by default: zero public permanent links, strict society isolation,
+// MIME type allowlist, and file size enforcement.
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Global Default Deny
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isAuthenticated() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isPlatformSuperAdmin() {
+      return isAuthenticated() && (
+        firestore.exists(/databases/(default)/documents/platform_admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'tridipraj@gmail.com'
+      );
+    }
+
+    function isValidDocumentContentType() {
+      return request.resource.contentType.matches('application/pdf')
+        || request.resource.contentType.matches('image/jpeg')
+        || request.resource.contentType.matches('image/png')
+        || request.resource.contentType.matches('image/webp')
+        || request.resource.contentType.matches('application/vnd\\.openxmlformats-officedocument\\.wordprocessingml\\.document')
+        || request.resource.contentType.matches('application/vnd\\.openxmlformats-officedocument\\.spreadsheetml\\.sheet')
+        || request.resource.contentType.matches('text/csv');
+    }
+
+    function isValidImageContentType() {
+      return request.resource.contentType.matches('image/jpeg')
+        || request.resource.contentType.matches('image/png')
+        || request.resource.contentType.matches('image/webp');
+    }
+
+    function isValidFileName(fileName) {
+      return fileName.size() >= 3 && fileName.size() <= 160
+        && !fileName.matches('.*\\.\\..*');
+    }
+
+    // Society-scoped private document storage
+    // Path structure: societies/{societyId}/{category}/{entityId}/{fileName}
+    // Note: Because HousingPilot uses a named Firestore database ID, primary authorization
+    // is enforced via signed/authorized backend endpoints and verified Firebase Auth sessions
+    // carrying society-scoped metadata on upload.
+    match /societies/{societyId}/{category}/{entityId}/{fileName} {
+      allow read: if isAuthenticated()
+        && category in [
+          'society-docs',
+          'resident-docs',
+          'tenant-agreements',
+          'vendor-docs',
+          'amc-contracts',
+          'asset-images',
+          'complaint-attachments',
+          'visitor-images',
+          'invoices',
+          'payment-receipts',
+          'notices'
+        ]
+        && (
+          isPlatformSuperAdmin() ||
+          resource.metadata.societyId == societyId && (
+            resource.metadata.uploadedByUid == request.auth.uid ||
+            resource.metadata.visibility == 'society_members'
+          )
+        );
+
+      allow create: if isAuthenticated()
+        && isValidFileName(fileName)
+        && request.resource.metadata.societyId == societyId
+        && request.resource.metadata.uploadedByUid == request.auth.uid
+        && (
+          (category in ['asset-images', 'visitor-images', 'complaint-attachments']
+            && isValidImageContentType()
+            && request.resource.size <= 5 * 1024 * 1024)
+          ||
+          (category in [
+            'society-docs',
+            'resident-docs',
+            'tenant-agreements',
+            'vendor-docs',
+            'amc-contracts',
+            'complaint-attachments',
+            'invoices',
+            'payment-receipts',
+            'notices'
+          ]
+            && isValidDocumentContentType()
+            && request.resource.size <= 10 * 1024 * 1024)
+        );
+
+      allow update: if false;
+
+      allow delete: if isAuthenticated()
+        && (isPlatformSuperAdmin() || resource.metadata.uploadedByUid == request.auth.uid);
+    }
+  }
+}
